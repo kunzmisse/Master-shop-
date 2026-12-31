@@ -34,9 +34,9 @@ export default function App() {
   const [isAdmin,setIsAdmin] = useState(false)
   const [query,setQuery] = useState('')
   const [category,setCategory] = useState('Tout voir')
-  const [cart,setCart] = useState<CartLine[]>([])
-  const [favorites,setFavorites] = useState<string[]>([])
-  const [drawer,setDrawer] = useState<'cart'|'account'|'admin'|null>(null)
+  const [cart,setCart] = useState<CartLine[]>(()=>{try{return JSON.parse(localStorage.getItem('master-shop-cart')||'[]')}catch{return []}})
+  const [favorites,setFavorites] = useState<string[]>(()=>{try{return JSON.parse(localStorage.getItem('master-shop-favorites')||'[]')}catch{return []}})
+  const [drawer,setDrawer] = useState<'cart'|'favorites'|'account'|'admin'|null>(null)
   const [authMode,setAuthMode] = useState<'login'|'signup'>('login')
   const [authEmail,setAuthEmail] = useState('')
   const [authPassword,setAuthPassword] = useState('')
@@ -76,15 +76,17 @@ export default function App() {
     const { data:listener } = supabase.auth.onAuthStateChange((_event,session) => setUser(session?.user ?? null))
     return () => listener.subscription.unsubscribe()
   },[])
-  useEffect(() => { void checkAdmin(); void loadOrders(); setFavorites([]) },[user])
+  useEffect(() => { void checkAdmin(); void loadOrders() },[user])
   useEffect(() => {
     if (!notice) return
     const t = window.setTimeout(() => setNotice(''),3500)
     return () => window.clearTimeout(t)
   },[notice])
+  useEffect(() => { localStorage.setItem('master-shop-cart',JSON.stringify(cart)) },[cart])
+  useEffect(() => { localStorage.setItem('master-shop-favorites',JSON.stringify(favorites)) },[favorites])
   useEffect(() => {
     if (!supabase || !user) return
-    supabase.from('shop_favorites').select('product_id').then(({data}) => setFavorites((data ?? []).map((x:any)=>x.product_id)))
+    supabase.from('shop_favorites').select('product_id').then(({data}) => { if(data) setFavorites(v=>Array.from(new Set([...v,...data.map((x:any)=>x.product_id)]))) })
   },[user])
 
   const filtered = useMemo(() => products.filter(p =>
@@ -93,14 +95,14 @@ export default function App() {
   ),[products,category,query])
   const totalItems = cart.reduce((s,l)=>s+l.quantity,0)
   const subtotal = cart.reduce((s,l)=>s+l.product.price*l.quantity,0)
-  const addToCart = (product:Product) => setCart(prev => {
+  const addToCart = (product:Product) => { if(product.stock<1){setNotice('Cet article est indisponible.');return} setCart(prev => {
     const found = prev.find(l=>l.product.id===product.id)
     if (found) return prev.map(l=>l.product.id===product.id?{...l,quantity:Math.min(l.quantity+1,product.stock)}:l)
     return [...prev,{product,quantity:1}]
-  })
-  const changeQty = (id:string,delta:number) => setCart(prev=>prev.map(l=>l.product.id===id?{...l,quantity:l.quantity+delta}:l).filter(l=>l.quantity>0))
+  }) }
+  const changeQty = (id:string,delta:number) => setCart(prev=>prev.map(l=>l.product.id===id?{...l,quantity:Math.max(0,Math.min(l.quantity+delta,l.product.stock))}:l).filter(l=>l.quantity>0))
   const toggleFavorite = async (id:string) => {
-    if (!user || !supabase) { setNotice('Connecte-toi pour enregistrer tes favoris.'); setDrawer('account'); return }
+    if (!user || !supabase) { setFavorites(v=>v.includes(id)?v.filter(x=>x!==id):[...v,id]); setNotice('Favoris mis à jour sur cet appareil. Connecte-toi pour les synchroniser.'); return }
     if (favorites.includes(id)) {
       await supabase.from('shop_favorites').delete().eq('product_id',id).eq('user_id',user.id)
       setFavorites(v=>v.filter(x=>x!==id))
@@ -172,7 +174,7 @@ export default function App() {
       <div className="header-actions">
         <label className="search-box"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Rechercher un article"/></label>
         <button className="icon-btn" onClick={()=>setDrawer('account')} aria-label="Compte"><UserRound size={19}/></button>
-        <button className="icon-btn favorite-head" onClick={()=>{if(!user)setDrawer('account');else setNotice('Tes favoris sont marqués avec le cœur.')}} aria-label="Favoris"><Heart size={19}/></button>
+        <button className="icon-btn favorite-head" onClick={()=>setDrawer('favorites')} aria-label="Favoris"><Heart size={19}/></button>
         <button className="bag-btn" onClick={()=>setDrawer('cart')} aria-label="Panier"><ShoppingBag size={19}/><span>Panier</span><b>{totalItems}</b></button>
       </div>
     </header>
@@ -199,7 +201,8 @@ export default function App() {
 
     {notice&&<div className="toast"><Check size={17}/>{notice}<button onClick={()=>setNotice('')}><X size={15}/></button></div>}
     {drawer&&<div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget){setDrawer(null);setCheckout(false)}}}><aside className="drawer">
-      <div className="drawer-head"><div><span className="eyebrow">MASTER SHOP</span><h2>{drawer==='cart'?'Ton panier':drawer==='account'?'Mon espace':'Espace vendeur'}</h2></div><button className="icon-btn" onClick={()=>{setDrawer(null);setCheckout(false)}}><X/></button></div>
+      <div className="drawer-head"><div><span className="eyebrow">MASTER SHOP</span><h2>{drawer==='cart'?'Ton panier':drawer==='favorites'?'Mes favoris':drawer==='account'?'Mon espace':'Espace vendeur'}</h2></div><button className="icon-btn" onClick={()=>{setDrawer(null);setCheckout(false)}}><X/></button></div>
+      {drawer==='favorites'&&<div className="drawer-content"><div className="cart-lines">{products.filter(p=>favorites.includes(p.id)).map(p=><div className="cart-line" key={p.id}><img src={p.image_url||''} alt={p.name}/><div className="cart-line-main"><b>{p.name}</b><span>{money(p.price)}</span><button className="back-link" onClick={()=>{addToCart(p);setNotice('Ajouté au panier.')}}>Ajouter au panier</button></div><button className="remove-btn" aria-label="Retirer des favoris" onClick={()=>void toggleFavorite(p.id)}><Heart size={16} fill="currentColor"/></button></div>)}</div>{products.filter(p=>favorites.includes(p.id)).length===0&&<div className="empty-cart"><Heart size={32}/><h3>Aucun favori pour le moment.</h3><p>Touche le cœur d’un article pour le retrouver ici.</p><button className="button button-dark" onClick={()=>setDrawer(null)}>Découvrir la boutique</button></div>}</div>}
       {drawer==='cart'&&<div className="drawer-content">
         {cart.length===0?<div className="empty-cart"><ShoppingBag size={34}/><h3>Ton panier est vide.</h3><p>Quelques belles découvertes t’attendent.</p><button className="button button-dark" onClick={()=>setDrawer(null)}>Continuer mes achats</button></div>:!checkout?<><div className="cart-lines">{cart.map(l=><div className="cart-line" key={l.product.id}><img src={l.product.image_url||''} alt=""/><div className="cart-line-main"><b>{l.product.name}</b><span>{money(l.product.price)}</span><div className="qty"><button onClick={()=>changeQty(l.product.id,-1)}><Minus size={13}/></button><span>{l.quantity}</span><button onClick={()=>changeQty(l.product.id,1)}><Plus size={13}/></button></div></div><button className="remove-btn" onClick={()=>setCart(v=>v.filter(x=>x.product.id!==l.product.id))}><Trash2 size={16}/></button></div>)}</div><div className="cart-summary"><div><span>Sous-total</span><b>{money(subtotal)}</b></div><small>Les frais et disponibilités de livraison sont confirmés selon la destination.</small><button className="button button-dark full" onClick={()=>{if(!user){setDrawer('account');setNotice('Connecte-toi avant de valider ton panier.')}else setCheckout(true)}}>Continuer vers la livraison <ArrowRight size={17}/></button></div></>:<form className="address-form" onSubmit={placeOrder}><h3>Adresse de livraison</h3><div className="form-grid"><label>Nom complet<input required value={address.recipient_name} onChange={e=>setAddress({...address,recipient_name:e.target.value})}/></label><label>Téléphone avec indicatif<input required placeholder="+33…" value={address.phone} onChange={e=>setAddress({...address,phone:e.target.value})}/></label><label>Pays<input required value={address.country} onChange={e=>setAddress({...address,country:e.target.value})}/></label><label>Région / Province<input value={address.region} onChange={e=>setAddress({...address,region:e.target.value})}/></label><label>Ville<input required value={address.city} onChange={e=>setAddress({...address,city:e.target.value})}/></label><label>Quartier<input value={address.neighborhood} onChange={e=>setAddress({...address,neighborhood:e.target.value})}/></label><label>Rue / Avenue<input required value={address.street} onChange={e=>setAddress({...address,street:e.target.value})}/></label><label>N° bâtiment / maison<input value={address.building_number} onChange={e=>setAddress({...address,building_number:e.target.value})}/></label><label>Code postal<input value={address.postal_code} onChange={e=>setAddress({...address,postal_code:e.target.value})}/></label><label className="wide">Instructions de livraison<textarea value={address.instructions} onChange={e=>setAddress({...address,instructions:e.target.value})}/></label></div><div className="payment-note"><ShieldCheck size={18}/><span><b>Paiement</b><small>Le paiement en ligne sera activé après configuration du compte marchand. Cette commande est enregistrée en attente de confirmation.</small></span></div><div className="cart-summary"><div><span>Total estimé</span><b>{money(subtotal)}</b></div><button className="button button-dark full" type="submit">Confirmer la demande de commande <ArrowRight size={17}/></button><button type="button" className="back-link" onClick={()=>setCheckout(false)}>Retour au panier</button></div></form>}
       </div>}
